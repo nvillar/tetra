@@ -92,7 +92,7 @@ g = grid.connect()
 a = arc.connect()
 --- number of arc encoder deltas needed for one step of each ring
 --- (one full turn of an arc encoder is 1024 deltas)
-arc_deltas_per_step = {128, 20, 20, 32}
+arc_deltas_per_step = {64, 20, 20, 32}
 --- deltas accumulated on each ring, until they add up to a step
 arc_deltas = {0, 0, 0, 0}
 --- state of the arc key
@@ -1237,13 +1237,9 @@ end
 --- for each step the tetra plays on, out of the max ratchet steps
 --- while the sequence is playing, the current loop is lit up,
 --- and the marks light up as the tetra plays
---- a rest (ratchet 0) is shown as an empty ring
+--- a rest (ratchet 0) has no marks, and its current loop is not lit up
 -------------------------------------------------------------------------------
 function arc_draw_iteration(ring, tetra)
-  if tetra.ratchet == 0 then
-    return
-  end
-
   local group = get_group(tetra)
   local section = 64 / tetra.interval
 
@@ -1277,7 +1273,7 @@ function arc_draw_iteration(ring, tetra)
     end
 
     local level = 1
-    if loop == current_loop then
+    if loop == current_loop and tetra.ratchet > 0 then
       level = 3
     end
     for x = first, last do

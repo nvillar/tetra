@@ -71,7 +71,7 @@ The rings go dark when no tetra is selected.
 - Ring 1 (next to the arc key): the ratchet and iteration. The ring is divided into a section for each loop  
 of the iteration, and each section is divided into _max ratchet_ steps, with a mark on each step the tetra plays.  
 While the sequence plays, the current loop is lit up, and the marks light up as the tetra plays.  
-The ring is dark when the tetra is a rest.  
+When the tetra is a rest, its loops are shown without any marks, and are not lit up.  
 Turning the ring changes the ratchet, and pressing the arc key changes the iteration, like K3.  
 Holding the arc key while turning the ring _rotates_ the steps the tetra plays on, one step at a time,  
 across all the loops of the iteration. For example, with a max ratchet of 4, an iteration of 2 and a ratchet of 3,  
