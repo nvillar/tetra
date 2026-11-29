@@ -456,6 +456,14 @@ end
 --- stop all notes on all players
 -------------------------------------------------------------------------------
 function note_stop_all()
+  --- stop the sustained notes one by one first, rather than relying on
+  --- the stop_all() of each voice (the emplaitress stop_all() fails after
+  --- its first note, which would leave the other notes playing forever)
+  for i, tetra in ipairs(tetras) do
+    if tetra.sustaining then
+      note_off(tetra)
+    end
+  end
   for i, voice_id in ipairs(shapes) do
     local player = params:lookup_param(voice_id):get_player()
     if player ~= nil then
@@ -556,6 +564,15 @@ function parse_groups(moved_tetra)
           end
         end
       end
+    end
+  end
+
+  --- tetras that are no longer in a group are not played by the sequencer,
+  --- so they can't still be playing or resting
+  for i, tetra in ipairs(tetras) do
+    if get_group(tetra) == nil then
+      tetra.playing = false
+      tetra.resting = false
     end
   end
   -- print_groups()
