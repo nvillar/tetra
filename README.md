@@ -19,11 +19,19 @@ be associated with any installed n.b. voice.
 The initial note played by the tetra is chosen randomly from the scale specified in the PARAMETERS>>EDIT menu.  
 
 ### Adjusting tetras
-There are several possible adjustments to the sound of a tetra: note, length, volume, ratchet and iteration,  
-which can be changed by selecting a tetra and turning the encoders or pressing the buttons on the norns.  
-The length, ratchet and iteration only take effect when the tetra is played in a sequence (see Groups, below).  
+There are several possible adjustments to the sound of a tetra: note, send, volume, ratchet and iteration,  
+which can be changed by selecting a tetra and turning the encoders (E1 note, E2 send, E3 volume)  
+or pressing the buttons on the norns.  
+The ratchet and iteration only take effect when the tetra is played in a sequence (see Groups, below).  
 The last tetra to be pressed will remain selected.  
-If a tetra is held while turning the encoders, the sound will be previewed with each turn of the encoder.  
+If a tetra is held while turning the encoders, its note is played again with each change, so that it can be previewed.  
+
+### FX sends
+The send of a tetra sets how much of its sound goes to an effect, using the [fx mod](https://github.com/sixolet/fx)  
+(for example [fx delay](https://github.com/sixolet/fx_delay)). The fx send parameter, in the PARAMETERS>>EDIT>>FX menu,  
+chooses whether tetras use _send a_ or _send b_; set the slot of the effect to the same send.  
+The send of each tetra replaces the send setting of its voice. Only the [emplaitress](https://github.com/sixolet/emplaitress)  
+and [polyperc](https://github.com/dstroud/nb_polyperc) voices have fx sends, so the send has no effect on other voices.  
 
 ### Moving and deleting tetras
 To move a tetra, press and hold a key on it, and then press another key at the destination.  
@@ -48,11 +56,25 @@ To start or stop the sequence, press and hold any two adjacent corner-keys on th
 The ratchet and iteration values of a tetra are displayed on the screen when a tetra is selected,  
 in the form "play (ratchet) times every (iteration) loops".  
 For example, a ratchet of 2 and an interation of 3 will play the tetra twice every 3 loops. 
-Pressing the norns K2 and K3 buttons will increase ratchet and iteration values, and loop back to 1 after the
+Pressing the norns K2 and K3 buttons will increase ratchet and iteration values, and loop back after the
 maximum value, which can be set in the parameters menu. Pressing both buttons simultaneously will reset the values to 1.  
 
-Turning the length parameter fully counter-clockwise turns the note into a _rest_.
+A ratchet of 0 turns the tetra into a _rest_, which is never played ("play 0 times").  
+Pressing K2 after the maximum ratchet loops back to 0.  
 Rests can be particularly useful to allow long monophonic notes to play out in a sequence without being cut off.  
+
+## Arc
+
+An arc can be used to adjust the selected tetra, and shows its values on the rings.  
+The rings go dark when no tetra is selected.  
+
+- Ring 1 (next to the arc key): the ratchet and iteration. The ring is divided into a section for each loop  
+of the iteration, and the last section has a mark for each time the tetra plays. While the sequence plays,  
+the current loop is lit up, and the marks light up as the tetra plays.  
+Turning the ring changes the ratchet, and pressing the arc key changes the iteration, like K3.  
+- Ring 2: volume  
+- Ring 3: send  
+- Ring 4: note, with a mark on the root note of each octave  
 
 
 ## Requirements
@@ -61,6 +83,8 @@ Rests can be particularly useful to allow long monophonic notes to play out in a
 - monome grid or compatible device (any size should work,
 but have only been tested with 128 grid)
 - [n.b. voices](https://llllllll.co/t/n-b-et-al-v0-1/60374/155)  
+- optional: monome arc (tested with the 2025 edition)
+- optional: [fx mod](https://github.com/sixolet/fx) and one or more effects, for the fx sends
 
 ## Installation
 
