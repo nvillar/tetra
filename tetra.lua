@@ -3,10 +3,10 @@
 ---           (K1) Exit 
 ---   (K2) Ratchet (K3) Interval
 ---           (E1) Pitch
----     (E2) Send  (E3) Volume
+---     (E2) Volume  (E3) Send
 --- Adjacent corners start/stop
 ---    Diagonal corners reset
----  (Arc) Times Volume Send Pitch
+---  (Arc) Times Send Volume Pitch
 ---          (Arc key) Loops
 
 
@@ -95,6 +95,10 @@ a = arc.connect()
 arc_deltas_per_step = {128, 20, 20, 32}
 --- deltas accumulated on each ring, until they add up to a step
 arc_deltas = {0, 0, 0, 0}
+--- state of the arc key
+arc_key_hold = false
+--- true if an arc ring was turned while the arc key was held
+arc_key_turned = false
 --- number of steps on the dial of a ring, leaving a notch of
 --- (63 - arc_dial_size) leds between the start and the end of the dial
 arc_dial_size = 60
@@ -181,8 +185,8 @@ function init()
   --- ui dials --------------------------------
   --- x, y, size, value, min_value, max_value, rounding, start_value, markers, units, title
   dials[1] = UI.Dial.new(10, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','note')
-  dials[2] = UI.Dial.new(59, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','send')
-  dials[3] = UI.Dial.new(94, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','volume')  
+  dials[2] = UI.Dial.new(59, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','volume')
+  dials[3] = UI.Dial.new(94, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','send')  
 
   --- reset the state of the grid, stop all notes,
   --- clear all tetras, reset the grid_keys table
@@ -658,6 +662,7 @@ function create_tetra(pattern_name, keys)
   tetra.volume = 1.0
   tetra.ratchet = 1
   tetra.interval = 1
+  tetra.rotation = 0
 
   --- print("created tetra " .. tetra.pattern)
 
@@ -916,6 +921,33 @@ end
 -------------------------------------------------------------------------------
 
 -------------------------------------------------------------------------------
+--- tetra_plays_at() returns true if a tetra plays on a fraction of the beat
+--- (1 to max_ratchet) in a loop of its interval (1 to interval)
+--- each loop is divided into max_ratchet steps, and the tetra plays on
+--- (ratchet) consecutive steps, starting from the first step of the last
+--- loop, moved by its rotation, and wrapping around to the first loop
+-------------------------------------------------------------------------------
+function tetra_plays_at(tetra, loop, fraction)
+  local steps = tetra.interval * max_ratchet
+  local first = ((tetra.interval - 1) * max_ratchet + tetra.rotation) % steps
+  local step = (loop - 1) * max_ratchet + fraction - 1
+  return (step - first) % steps < tetra.ratchet
+end
+
+-------------------------------------------------------------------------------
+--- tetra_plays_in_loop() returns true if a tetra plays on any fraction
+--- of the beat in a loop of its interval
+-------------------------------------------------------------------------------
+function tetra_plays_in_loop(tetra, loop)
+  for fraction = 1, max_ratchet do
+    if tetra_plays_at(tetra, loop, fraction) then
+      return true
+    end
+  end
+  return false
+end
+
+-------------------------------------------------------------------------------
 --- go through all tetras and make sure their sequencer parameters 
 --- (interval and ratchets) are within bounds
 -------------------------------------------------------------------------------
@@ -965,18 +997,17 @@ function enc(e, d) --------------- enc() is automatically called by norns
         dials[1].title = music.note_num_to_name(focus_tetra.note, true)
     end 
     
-    if e == 0 or e == 2 then
-      --- fx send amount of the tetra, from 0 to 1
-      focus_tetra.send = util.clamp(focus_tetra.send + d / 50, 0, 1)
-      dials[2]:set_value(focus_tetra.send)
-    end
-
-    if e == 0 or e == 3 then      
+    if e == 0 or e == 2 then      
       focus_tetra.volume = util.clamp(focus_tetra.volume + d * (max_volume / 50), 0, max_volume)
       --- TODO: update the default shape velocity so that new tetras have the same values   \
       --- normalize the value to 0-1 for the dial
-      dials[3]:set_value(focus_tetra.volume / max_volume)
-      
+      dials[2]:set_value(focus_tetra.volume / max_volume)
+    end
+
+    if e == 0 or e == 3 then
+      --- fx send amount of the tetra, from 0 to 1
+      focus_tetra.send = util.clamp(focus_tetra.send + d / 50, 0, 1)
+      dials[3]:set_value(focus_tetra.send)
     end
 
     --- if focus_tetra is still pressed, preview the new values
@@ -1010,11 +1041,13 @@ function key(k, z) ------------------ key() is automatically called by norns
       k3_hold = true
     end
 
-    --- pressing k2 + k3 resets the ratchet and interval of the focused tetra
+    --- pressing k2 + k3 resets the ratchet, interval and rotation
+    --- of the focused tetra
     if k2_hold and k3_hold then
       if focus_tetra ~= nil then
         focus_tetra.ratchet = 1
         focus_tetra.interval = 1
+        focus_tetra.rotation = 0
       end
       k2_reset = true
       k3_reset = true
@@ -1070,12 +1103,17 @@ end
 
 -------------------------------------------------------------------------------
 --- a.delta() is automatically called by norns when an arc ring is turned
---- ring 1 adjusts the ratchet (0 is a rest), and rings 2-4 adjust the
---- volume, send and pitch, like the norns encoders
+--- ring 1 adjusts the ratchet (0 is a rest), or rotates the steps the
+--- tetra plays on if the arc key is held, and rings 2-4 adjust the 
+--- send, volume and pitch, like the norns encoders
 -------------------------------------------------------------------------------
 function a.delta(n, d)
   if focus_tetra == nil then
     return
+  end
+
+  if arc_key_hold then
+    arc_key_turned = true
   end
 
   local steps = arc_steps(n, d)
@@ -1084,7 +1122,12 @@ function a.delta(n, d)
   end
 
   if n == 1 then
-    focus_tetra.ratchet = util.clamp(focus_tetra.ratchet + steps, 0, max_ratchet)
+    if arc_key_hold then
+      local total_steps = focus_tetra.interval * max_ratchet
+      focus_tetra.rotation = (focus_tetra.rotation + steps) % total_steps
+    else
+      focus_tetra.ratchet = util.clamp(focus_tetra.ratchet + steps, 0, max_ratchet)
+    end
     screen_dirty = true
   elseif n == 2 then
     enc(3, steps)
@@ -1097,16 +1140,23 @@ end
 
 -------------------------------------------------------------------------------
 --- a.key() is automatically called by norns when the arc key is pressed
---- pressing it increases the interval of the focused tetra, and loops
---- back to 1 after the max interval, like k3
+--- pressing and releasing it increases the interval of the focused tetra, 
+--- and loops back to 1 after the max interval, like k3
+--- holding it while turning ring 1 rotates the steps instead
 -------------------------------------------------------------------------------
 function a.key(n, z)
-  if z == 1 and focus_tetra ~= nil then
-    focus_tetra.interval = focus_tetra.interval + 1
-    if focus_tetra.interval > max_interval then
-      focus_tetra.interval = 1
+  if z == 1 then
+    arc_key_hold = true
+    arc_key_turned = false
+  else
+    arc_key_hold = false
+    if not arc_key_turned and focus_tetra ~= nil then
+      focus_tetra.interval = focus_tetra.interval + 1
+      if focus_tetra.interval > max_interval then
+        focus_tetra.interval = 1
+      end
+      screen_dirty = true
     end
-    screen_dirty = true
   end
 end
 
@@ -1181,15 +1231,19 @@ function arc_draw_volume(ring, tetra)
 end
 
 -------------------------------------------------------------------------------
---- arc_draw_iteration() shows the ratchet and interval of the tetra
+--- arc_draw_iteration() shows the ratchet, interval and rotation of the tetra
 --- the ring is divided into a section for each loop of the interval,
---- going clockwise from the top of the ring
---- the last section, the loop in which the tetra plays, has a mark 
---- for each of the times it plays, out of the max ratchet
+--- going clockwise from the top of the ring, and each section has a mark
+--- for each step the tetra plays on, out of the max ratchet steps
 --- while the sequence is playing, the current loop is lit up,
 --- and the marks light up as the tetra plays
+--- a rest (ratchet 0) is shown as an empty ring
 -------------------------------------------------------------------------------
 function arc_draw_iteration(ring, tetra)
+  if tetra.ratchet == 0 then
+    return
+  end
+
   local group = get_group(tetra)
   local section = 64 / tetra.interval
 
@@ -1200,12 +1254,13 @@ function arc_draw_iteration(ring, tetra)
     mark_level = 8
   end
 
-  --- find the current loop, and how many times the tetra has played in it
+  --- find the current loop, and how many fractions of the beat
+  --- have been played if it is the turn of the tetra
   local current_loop = nil
   local played = 0
   if group ~= nil and sequencer_playing and group.tetra_sequence_index ~= nil then
     current_loop = (group.sequence_iteration - 1) % tetra.interval + 1
-    if group.tetras[group.tetra_sequence_index] == tetra and current_loop == tetra.interval then
+    if group.tetras[group.tetra_sequence_index] == tetra then
       played = (fractional_beat - 2) % max_ratchet + 1
     end
   end
@@ -1230,10 +1285,10 @@ function arc_draw_iteration(ring, tetra)
     end
 
     --- each mark is centred in its share of the section
-    if loop == tetra.interval then
-      for r = 1, tetra.ratchet do
-        local x = first + math.floor((r - 0.5) * (last - first + 1) / max_ratchet)
-        if r <= played then
+    for fraction = 1, max_ratchet do
+      if tetra_plays_at(tetra, loop, fraction) then
+        local x = first + math.floor((fraction - 0.5) * (last - first + 1) / max_ratchet)
+        if loop == current_loop and fraction <= played then
           a:led(ring, x % 64 + 1, 15)
         else
           a:led(ring, x % 64 + 1, mark_level)
@@ -1252,8 +1307,8 @@ function arc_redraw()
   a:all(0)
   if focus_tetra ~= nil then
     arc_draw_iteration(1, focus_tetra)
-    arc_draw_volume(2, focus_tetra)
-    arc_draw_send(3, focus_tetra)
+    arc_draw_send(2, focus_tetra)
+    arc_draw_volume(3, focus_tetra)
     arc_draw_note(4, focus_tetra)
   end
   a:refresh()
@@ -1356,13 +1411,13 @@ function sequencer_clock()
           tetra.resting = false
         end
 
-        --- check whether the tetra should be played in this sequence iteration
+        --- check whether the tetra should be played in this fraction of the beat,
+        --- and show it as resting in the loops it doesn't play in
         --- (a ratchet of 0 is a rest, which is never played)
-        if group.sequence_iteration % tetra.interval == 0 and tetra.ratchet > 0 then          
-          if fractional_beat <= tetra.ratchet then
-            note_play(tetra)
-          end
-        else
+        local loop = (group.sequence_iteration - 1) % tetra.interval + 1
+        if tetra_plays_at(tetra, loop, fractional_beat) then
+          note_play(tetra)
+        elseif not tetra_plays_in_loop(tetra, loop) then
           tetra.playing = false
           tetra.resting = true
         end
@@ -1544,6 +1599,9 @@ function update_loaded_tetra(tetra)
   --- a send, and a length of 0 was a rest, which is now a ratchet of 0
   if tetra.send == nil then
     tetra.send = 0
+  end
+  if tetra.rotation == nil then
+    tetra.rotation = 0
   end
   tetra.modulation = nil
   if tetra.length_beats ~= nil then

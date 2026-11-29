@@ -20,7 +20,7 @@ The initial note played by the tetra is chosen randomly from the scale specified
 
 ### Adjusting tetras
 There are several possible adjustments to the sound of a tetra: note, send, volume, ratchet and iteration,  
-which can be changed by selecting a tetra and turning the encoders (E1 note, E2 send, E3 volume)  
+which can be changed by selecting a tetra and turning the encoders (E1 note, E2 volume, E3 send)  
 or pressing the buttons on the norns.  
 The ratchet and iteration only take effect when the tetra is played in a sequence (see Groups, below).  
 The last tetra to be pressed will remain selected.  
@@ -69,11 +69,16 @@ An arc can be used to adjust the selected tetra, and shows its values on the rin
 The rings go dark when no tetra is selected.  
 
 - Ring 1 (next to the arc key): the ratchet and iteration. The ring is divided into a section for each loop  
-of the iteration, and the last section has a mark for each time the tetra plays. While the sequence plays,  
-the current loop is lit up, and the marks light up as the tetra plays.  
+of the iteration, and each section is divided into _max ratchet_ steps, with a mark on each step the tetra plays.  
+While the sequence plays, the current loop is lit up, and the marks light up as the tetra plays.  
+The ring is dark when the tetra is a rest.  
 Turning the ring changes the ratchet, and pressing the arc key changes the iteration, like K3.  
-- Ring 2: volume  
-- Ring 3: send  
+Holding the arc key while turning the ring _rotates_ the steps the tetra plays on, one step at a time,  
+across all the loops of the iteration. For example, with a max ratchet of 4, an iteration of 2 and a ratchet of 3,  
+rotating moves `[....][|||.]` to `[....][.|||]` to `[|...][..||]`, and so on.  
+This is the only adjustment that can't be made with the norns controls. K2 + K3 resets the rotation.  
+- Ring 2: send  
+- Ring 3: volume  
 - Ring 4: note, with a mark on the root note of each octave  
 
 
