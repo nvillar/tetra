@@ -210,51 +210,40 @@ function g.key(x, y, z)
 
   grid_keys[x][y].pressed = pressed
   
-  --- check for special reset conditions
-  --- reset if two diagonally opposite corners are pressed
-  if (grid_keys[1][1].pressed and grid_keys[w][h].pressed) or
-      (grid_keys[1][h].pressed and grid_keys[w][1].pressed) then
-    reset()
-    return
-  end
-  
-  --- check for special sequencer playback conditions
-  --- start/stop sequencer if two adjacent corners are pressed
-  if (grid_keys[1][1].pressed and grid_keys[w][1].pressed) or
-      (grid_keys[1][1].pressed and grid_keys[1][h].pressed) or
-      (grid_keys[1][h].pressed and grid_keys[w][h].pressed) or
-      (grid_keys[w][h].pressed and grid_keys[w][1].pressed) then
+  --- check for special corner gestures
+  --- these are only triggered by the press that completes a pair of corners,
+  --- and take priority over any other use of the corner keys
+  if pressed and (x == 1 or x == w) and (y == 1 or y == h) then
 
-    --- turn off the lit state of the keys that may have been lit in the process 
-    --- of starting or stopping the sequencer
-    if grid_keys[1][1].lit and grid_keys[1][1].unclaimed and grid_keys[1][1].pressed then
-      grid_keys[1][1].lit = false
-      grid_keys[1][1].unclaimed = false
+    --- reset if two diagonally opposite corners are pressed
+    if grid_keys[w + 1 - x][h + 1 - y].pressed then
+      reset()
+      return
     end
-    if grid_keys[w][1].lit and grid_keys[w][1].unclaimed and grid_keys[w][1].pressed then
-      grid_keys[w][1].lit = false
-      grid_keys[w][1].unclaimed = false
-    end
-    if grid_keys[1][h].lit and grid_keys[1][h].unclaimed and grid_keys[1][h].pressed then
-      grid_keys[1][h].lit = false
-      grid_keys[1][h].unclaimed = false
-    end
-    if grid_keys[w][h].lit and grid_keys[w][h].unclaimed and grid_keys[w][h].pressed then
-      grid_keys[w][h].lit = false
-      grid_keys[w][h].unclaimed = false
-    end
-      
-    sequencer_playing = not sequencer_playing
 
-    if not sequencer_playing then
-      note_stop_all()      
-    end
-    
-    focus_tetra = nil
-    grid_dirty = true
-    screen_dirty = true
+    --- start/stop sequencer if two adjacent corners are pressed
+    for i, corner in ipairs({grid_keys[w + 1 - x][y], grid_keys[x][h + 1 - y]}) do
+      if corner.pressed then
 
-    return
+        --- turn off the other corner key if it was lit when it was pressed
+        if corner.lit and corner.unclaimed then
+          corner.lit = false
+          corner.unclaimed = false
+        end
+
+        sequencer_playing = not sequencer_playing
+
+        if not sequencer_playing then
+          note_stop_all()
+        end
+
+        focus_tetra = nil
+        grid_dirty = true
+        screen_dirty = true
+
+        return
+      end
+    end
   end
 
     --- process keys that are pressed and determine if they are lit or unclaimed
@@ -310,12 +299,12 @@ function g.key(x, y, z)
     end
   end
 
-  --- start playing pressed tetras if they are not already playing
-  --- stop playing tetras that are not pressed
+  --- start sustaining pressed tetras if they are not already sustaining
+  --- stop sustaining tetras that are not pressed
   for i, tetra in ipairs(tetras) do
-    if tetra.pressed and not (tetra.playing or tetra.resting) then
+    if tetra.pressed and not tetra.sustaining then
       note_on(tetra)
-    elseif not tetra.pressed and (tetra.playing or tetra.resting) then
+    elseif not tetra.pressed and tetra.sustaining then
       note_off(tetra)
     end
   end
@@ -346,24 +335,21 @@ function note_play(tetra)
 end
 
 -------------------------------------------------------------------------------
---- note_on() starts playing a tetra with the n.b. engine associated
---- with the tetra, if any
+--- note_on() starts sustaining the note of a tetra while it is pressed,
+--- with the n.b. engine associated with the tetra, if any
+--- rests (length 0) are not sustained
 -------------------------------------------------------------------------------
 function note_on(tetra)
   local player = params:lookup_param(tetra.shape):get_player()
 
-  if player ~= nil then
-    if tetra.length_beats > 0 then
-      player:note_on(tetra.note, tetra.volume)
-      tetra.playing = true
-    else
-      tetra.resting = true
-    end
+  if player ~= nil and tetra.length_beats > 0 then
+    player:note_on(tetra.note, tetra.volume)
+    tetra.sustaining = true
   end
 end
 
 -------------------------------------------------------------------------------
---- note_off() stops playing a tetra with the n.b. engine associated
+--- note_off() stops the note of a tetra with the n.b. engine associated
 --- with the tetra, if any
 -------------------------------------------------------------------------------
 function note_off(tetra)
@@ -371,9 +357,8 @@ function note_off(tetra)
 
   if player ~= nil then
     player:note_off(tetra.note)
-    tetra.playing = false
-    tetra.resting = false
   end
+  tetra.sustaining = false
 end
 
 -------------------------------------------------------------------------------
@@ -389,6 +374,7 @@ function note_stop_all()
   for i, tetra in ipairs(tetras) do
     tetra.playing = false
     tetra.resting = false
+    tetra.sustaining = false
   end
 end
 
@@ -550,6 +536,7 @@ function create_tetra(pattern_name, keys)
   tetra.keys = keys
   tetra.playing = false
   tetra.resting = false
+  tetra.sustaining = false
   tetra.note = get_random_note_in_scale()
   tetra.length_beats = 0.1
   tetra.volume = 1.0
@@ -848,8 +835,9 @@ end
 function enc(e, d) --------------- enc() is automatically called by norns
   if focus_tetra ~= nil then    
     
-    if e == 0 or e == 1 then 
-        if focus_tetra.playing or focus_tetra.resting then
+    if e == 0 or e == 1 then
+        --- stop the sustained note before changing its pitch
+        if d ~= 0 and focus_tetra.sustaining then
           note_off(focus_tetra)
         end
 
@@ -881,7 +869,8 @@ function enc(e, d) --------------- enc() is automatically called by norns
     end
 
     --- if focus_tetra is still pressed, play the note with new values
-    if focus_tetra.pressed then
+    --- (not when only updating the dials, since the press already plays it)
+    if focus_tetra.pressed and d ~= 0 then
       note_play(focus_tetra)
     end
 
@@ -898,7 +887,7 @@ end
 k2_hold = false
 k3_hold = false
 k2_reset = false
-k2_reset = false
+k3_reset = false
 
 function key(k, z) ------------------ key() is automatically called by norns
 
@@ -910,35 +899,29 @@ function key(k, z) ------------------ key() is automatically called by norns
       k3_hold = true
     end
 
+    --- pressing k2 + k3 resets the ratchet and interval of the focused tetra
     if k2_hold and k3_hold then
-      focus_tetra.ratchet = 1
-      focus_tetra.interval = 1
+      if focus_tetra ~= nil then
+        focus_tetra.ratchet = 1
+        focus_tetra.interval = 1
+      end
       k2_reset = true
       k3_reset = true
-      print("reset")
     end
 
-  else 
-    if k == 2 and k2_reset then
-      k2_reset = false
-      k2_hold = false
-      print("un reset 2")
-      return
-    elseif k == 3 and k3_reset then
-      k3_reset = false
-      k3_hold = false
-      print("un reset 3")
-      return
-    end
-    
+  else
     if k == 2 then
       k2_hold = false
     elseif k == 3 then
       k3_hold = false
     end
 
-    if focus_tetra ~= nil then
-      print("key " .. k)
+    --- releasing a key after a reset does not change the ratchet or interval
+    if k == 2 and k2_reset then
+      k2_reset = false
+    elseif k == 3 and k3_reset then
+      k3_reset = false
+    elseif focus_tetra ~= nil then
       if k == 2 then
         focus_tetra.ratchet = focus_tetra.ratchet + 1
         if focus_tetra.ratchet > max_ratchet then
@@ -955,12 +938,6 @@ function key(k, z) ------------------ key() is automatically called by norns
 
   screen_dirty = true
 end
-
--------------------------------------------------------------------------------
-function press_down(i)
-  message = "press down " .. i -- build a message
-end
--------------------------------------------------------------------------------
 
 
 -------------------------------------------------------------------------------
@@ -1072,16 +1049,6 @@ function sequencer_clock()
     end
   end
 end
-
--------------------------------------------------------------------------------
---- advance_sequence() advances the sequence of a group to the next tetra
---- if it gets to the end of the sequence, it loops back to the beginning
---- and increments the sequence iteration
--------------------------------------------------------------------------------
-function advance_sequence(group)
-  
-end
-
 
 -------------------------------------------------------------------------------
 --- grid_redraw_clock() is called whenever grid_dirty == true
@@ -1220,8 +1187,13 @@ function load_state(slot)
     return
   end
 
-  reset()
   local state = tab.load(filename)
+
+  if state == nil then
+    return
+  end
+
+  reset()
   tetras = state.tetras
   groups = state.groups
   grid_keys = state.grid_keys
@@ -1243,7 +1215,7 @@ function get_slot_contents(slot)
   
   local state = tab.load(filename)
 
-  if state.contents == nil then
+  if state == nil or state.contents == nil then
     return "empty"
   end
 
