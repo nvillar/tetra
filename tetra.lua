@@ -1009,11 +1009,10 @@ function sequencer_clock()
             group.tetra_sequence_index = 1
       
             --- advance the sequence iteration
+            --- it keeps counting up, rather than looping back, so that
+            --- a tetra plays every (interval) loops for any interval value
             group.sequence_iteration = group.sequence_iteration + 1
-            if group.sequence_iteration > max_interval then
-              group.sequence_iteration = 1
-            end    
-          end        
+          end
         end
 
         local tetra = group.tetras[group.tetra_sequence_index]
