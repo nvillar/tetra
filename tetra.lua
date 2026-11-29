@@ -3,9 +3,11 @@
 ---           (K1) Exit 
 ---   (K2) Ratchet (K3) Interval
 ---           (E1) Pitch
----    (E2) Length  (E3) Volume
+---     (E2) Send  (E3) Volume
 --- Adjacent corners start/stop
----    Diagonal corners reset 
+---    Diagonal corners reset
+---  (Arc) Times Volume Send Pitch
+---          (Arc key) Loops
 
 
 
@@ -62,8 +64,8 @@ max_volume = 2.00
 max_interval = 4
 --- max ratchet value
 max_ratchet = 4
---- max length value
-max_length = 4
+--- length of the notes played by tetras, in beats
+note_length = 0.1
 --- number of keys that need to be pressed simultaneously
 --- on a tetra in order to delete it
 delete_keypress = 3
@@ -71,12 +73,31 @@ delete_keypress = 3
 nb.voice_count = 1
 --- state of the sequencer playback
 sequencer_playing = true
+--- the next fraction of the beat to be played by the sequencer,
+--- from 1 to max_ratchet
+fractional_beat = 1
+--- tetra waiting to be sustained again with new values
+revoice_tetra = nil
+revoice_clock_id = nil
+--- minimum time between sustaining a tetra again, in seconds
+--- (each new note of a percussive voice adds to the ones still decaying)
+revoice_interval = 0.04
 --- ui dials
 dials = {}
 --- enable screen anti-aliasing
 screen.aa(1)
 --- connect to the grid
 g = grid.connect()
+--- connect to the arc, which is optional
+a = arc.connect()
+--- number of arc encoder deltas needed for one step of each ring
+--- (one full turn of an arc encoder is 1024 deltas)
+arc_deltas_per_step = {128, 20, 20, 32}
+--- deltas accumulated on each ring, until they add up to a step
+arc_deltas = {0, 0, 0, 0}
+--- number of steps on the dial of a ring, leaving a notch of
+--- (63 - arc_dial_size) leds between the start and the end of the dial
+arc_dial_size = 60
 
 -------------------------------------------------------------------------------
 --- init() is automatically called by norns
@@ -87,15 +108,12 @@ function init()
   nb:init()
 
    --- sequencer params ---------------------
-   params:add_group("sequencer_params", "SEQUENCER", 3)
+   params:add_group("sequencer_params", "SEQUENCER", 2)
    params:add{type = "number", id = "max_ratchet", name = "max ratchet",
    min = 1, max = 12, default = max_ratchet,
    action = function() update_seq_params() end}
    params:add{type = "number", id = "max_interval", name = "max interval",
    min = 1, max = 12, default = max_interval,
-   action = function() update_seq_params() end}
-   params:add{type = "number", id = "max_length", name = "max length",
-   min = 1, max = 12, default = max_length,
    action = function() update_seq_params() end}
   
   --- scales params ------------------------
@@ -122,6 +140,12 @@ function init()
 
   build_scale()
 
+  --- fx params ----------------------------
+  params:add_group("fx_params", "FX", 1)
+  --- which fx send of the fx mod is set by the send amount of each tetra
+  params:add{type = "option", id = "fx_send", name = "fx send",
+    options = {"send a", "send b"}, default = 1}
+
   --- save params --------------------------
   params:add_separator("state_params", "load + save")
   params:add{type = "option", id = "state_slot", name = "save #", options = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}, default = 1,
@@ -145,12 +169,19 @@ function init()
   nb:add_player_params()
 
   --- default params --------------------------
-  params:default()
-  
+  --- the params are loaded once init() has finished, because some mods
+  --- (e.g. fx mods) only add their params after it, and their saved
+  --- values would not be loaded otherwise
+  clock.run(function()
+    clock.sleep(0)
+    params:default()
+    restart_fx()
+  end)
+
   --- ui dials --------------------------------
   --- x, y, size, value, min_value, max_value, rounding, start_value, markers, units, title
   dials[1] = UI.Dial.new(10, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','note')
-  dials[2] = UI.Dial.new(59, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','length')
+  dials[2] = UI.Dial.new(59, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','send')
   dials[3] = UI.Dial.new(94, 6, 22, 0, 0.0, 1.0, 0, 0, {},'','volume')  
 
   --- reset the state of the grid, stop all notes,
@@ -159,13 +190,32 @@ function init()
 
   --- start the clocks
   screen_redraw_clock_id = clock.run(screen_redraw_clock)
-  grid_redraw_clock_id = clock.run(grid_redraw_clock) 
+  grid_redraw_clock_id = clock.run(grid_redraw_clock)
+  arc_redraw_clock_id = clock.run(arc_redraw_clock)
   sequencer_clock_id = clock.run(sequencer_clock)
 
   --- ready!
   print("--- tetra init ---")
 end
 
+
+-------------------------------------------------------------------------------
+--- restart_fx() makes sure the effects of fx mods are running in the slots
+--- loaded from the params: when a script is reloaded, an fx mod doesn't
+--- restart an effect if its slot is the same as before, so each slot is
+--- set to none, and then back to its value
+-------------------------------------------------------------------------------
+function restart_fx()
+  for id, index in pairs(params.lookup) do
+    if string.match(id, "^fx_.+_slot$") then
+      local slot = params:get(id)
+      if slot ~= 1 then
+        params:set(id, 1)
+        params:set(id, slot)
+      end
+    end
+  end
+end
 
 -------------------------------------------------------------------------------
 --- reset the state of the grid, stop all notes,
@@ -315,35 +365,32 @@ end
 
 -------------------------------------------------------------------------------
 --- note_play() plays a tetra with the n.b. engine associated 
---- with the tetra, if any, for the length of the tetra, then stops the note
+--- with the tetra, if any, for the note length, then stops the note
 -------------------------------------------------------------------------------
 function note_play(tetra)
   local player = params:lookup_param(tetra.shape):get_player()
 
   if player ~= nil then
-    --- don't play the note at all if the length is 0
-    --- to allow for long monophonic notes to play without being cut off
-    if tetra.length_beats > 0 then
-      local length_sec = clock.get_beat_sec () * tetra.length_beats
-      player:play_note(tetra.note, tetra.volume, length_sec)
-      tetra.playing = true
-    else
-      tetra.resting = true
-    end    
-    
+    with_send(tetra, player, function()
+      --- n.b. expects the length in beats
+      player:play_note(tetra.note, tetra.volume, note_length)
+    end)
+    tetra.playing = true
   end  
 end
 
 -------------------------------------------------------------------------------
 --- note_on() starts sustaining the note of a tetra while it is pressed,
 --- with the n.b. engine associated with the tetra, if any
---- rests (length 0) are not sustained
+--- rests (ratchet 0) are not sustained
 -------------------------------------------------------------------------------
 function note_on(tetra)
   local player = params:lookup_param(tetra.shape):get_player()
 
-  if player ~= nil and tetra.length_beats > 0 then
-    player:note_on(tetra.note, tetra.volume)
+  if player ~= nil and tetra.ratchet > 0 then
+    with_send(tetra, player, function()
+      player:note_on(tetra.note, tetra.volume)
+    end)
     tetra.sustaining = true
   end
 end
@@ -362,6 +409,46 @@ function note_off(tetra)
 end
 
 -------------------------------------------------------------------------------
+--- with_send() calls start_note(), which starts the note of a tetra,
+--- with the fx send of its voice (send a or send b, chosen by the fx send
+--- parameter) set to the send amount of the tetra (0 to 1)
+--- only emplaitress and polyperc have fx sends, which they read when each
+--- note starts, so the send is set just for the start of the note,
+--- then set back to the value of the voice
+-------------------------------------------------------------------------------
+function with_send(tetra, player, start_note)
+  local name = player.name or ""
+  local send = params:string("fx_send") == "send b" and "b" or "a"
+  local emplait = string.match(name, "^emplait (%d+)$")
+  local polyperc = string.match(name, "^polyperc (%d+)$")
+
+  if emplait ~= nil then
+    with_param("plaits_send_" .. send .. "_" .. emplait, tetra.send, start_note)
+  elseif polyperc ~= nil then
+    with_param("polyperc_send_" .. send .. "_" .. polyperc, tetra.send, start_note)
+  else
+    start_note()
+  end
+end
+
+-------------------------------------------------------------------------------
+--- with_param() calls fn() while the parameter with the given id
+--- is set to value, and then sets it back to its previous value
+--- if the parameter doesn't exist, fn() is called without changing it
+-------------------------------------------------------------------------------
+function with_param(id, value, fn)
+  if params.lookup[id] == nil then
+    fn()
+    return
+  end
+
+  local previous = params:get(id)
+  params:set(id, value, true)
+  fn()
+  params:set(id, previous, true)
+end
+
+-------------------------------------------------------------------------------
 --- stop all notes on all players
 -------------------------------------------------------------------------------
 function note_stop_all()
@@ -375,6 +462,35 @@ function note_stop_all()
     tetra.playing = false
     tetra.resting = false
     tetra.sustaining = false
+  end
+end
+
+-------------------------------------------------------------------------------
+--- revoice() sustains the note of a pressed tetra again, after its pitch,
+--- send or volume has changed
+--- when the values change quickly (e.g. turning an arc ring), the note
+--- is sustained again at most once every revoice_interval, and once more
+--- with the final values
+-------------------------------------------------------------------------------
+function revoice(tetra)
+  revoice_tetra = tetra
+
+  if revoice_clock_id == nil then
+    revoice_clock_id = clock.run(function()
+      while revoice_tetra ~= nil do
+        local next_tetra = revoice_tetra
+        revoice_tetra = nil
+        --- only if the tetra is still pressed and focused (not deleted)
+        if next_tetra.pressed and next_tetra == focus_tetra then
+          if next_tetra.sustaining then
+            note_off(next_tetra)
+          end
+          note_on(next_tetra)
+        end
+        clock.sleep(revoice_interval)
+      end
+      revoice_clock_id = nil
+    end)
   end
 end
 
@@ -538,7 +654,7 @@ function create_tetra(pattern_name, keys)
   tetra.resting = false
   tetra.sustaining = false
   tetra.note = get_random_note_in_scale()
-  tetra.length_beats = 0.1
+  tetra.send = 0
   tetra.volume = 1.0
   tetra.ratchet = 1
   tetra.interval = 1
@@ -805,10 +921,9 @@ end
 -------------------------------------------------------------------------------
 function update_seq_params() 
 
-  --- update max_interval, max_length and max_ratchet values
+  --- update max_interval and max_ratchet values
   max_interval = params:get("max_interval")
   max_ratchet = params:get("max_ratchet")
-  max_length = params:get("max_length")
 
   --- check all tetras and update their values if they are greater than new max
   for i, tetra in ipairs(tetras) do
@@ -817,9 +932,6 @@ function update_seq_params()
     end
     if tetra.ratchet > max_ratchet then
       tetra.ratchet = max_ratchet
-    end
-    if tetra.length_beats > max_length then
-      tetra.length_beats = max_length
     end
   end
   --- trigger all encoders with no deltas to update the ui dials
@@ -854,10 +966,9 @@ function enc(e, d) --------------- enc() is automatically called by norns
     end 
     
     if e == 0 or e == 2 then
-      --- duration of the tetra note in beats, when played by a sequencer      
-      focus_tetra.length_beats = util.clamp(focus_tetra.length_beats + d * (max_length / 24), 0, max_length)     
-      --- normalize the value to 0-1 for the dial
-      dials[2]:set_value(focus_tetra.length_beats / max_length)
+      --- fx send amount of the tetra, from 0 to 1
+      focus_tetra.send = util.clamp(focus_tetra.send + d / 50, 0, 1)
+      dials[2]:set_value(focus_tetra.send)
     end
 
     if e == 0 or e == 3 then      
@@ -868,10 +979,10 @@ function enc(e, d) --------------- enc() is automatically called by norns
       
     end
 
-    --- if focus_tetra is still pressed, play the note with new values
+    --- if focus_tetra is still pressed, preview the new values
     --- (not when only updating the dials, since the press already plays it)
     if focus_tetra.pressed and d ~= 0 then
-      note_play(focus_tetra)
+      revoice(focus_tetra)
     end
 
     --- update the screen
@@ -923,9 +1034,10 @@ function key(k, z) ------------------ key() is automatically called by norns
       k3_reset = false
     elseif focus_tetra ~= nil then
       if k == 2 then
+        --- loops back to 0 (a rest) after the max ratchet
         focus_tetra.ratchet = focus_tetra.ratchet + 1
         if focus_tetra.ratchet > max_ratchet then
-          focus_tetra.ratchet = 1
+          focus_tetra.ratchet = 0
         end
       elseif k == 3 then
         focus_tetra.interval = focus_tetra.interval + 1
@@ -937,6 +1049,229 @@ function key(k, z) ------------------ key() is automatically called by norns
   end
 
   screen_dirty = true
+end
+
+
+-------------------------------------------------------------------------------
+--- arc controls event handlers
+-------------------------------------------------------------------------------
+--- arc_steps() adds the deltas of an arc ring to its accumulated deltas
+--- and returns the number of whole steps they add up to
+-------------------------------------------------------------------------------
+function arc_steps(n, d)
+  arc_deltas[n] = arc_deltas[n] + d
+  local steps = math.floor(math.abs(arc_deltas[n]) / arc_deltas_per_step[n])
+  if arc_deltas[n] < 0 then
+    steps = -steps
+  end
+  arc_deltas[n] = arc_deltas[n] - steps * arc_deltas_per_step[n]
+  return steps
+end
+
+-------------------------------------------------------------------------------
+--- a.delta() is automatically called by norns when an arc ring is turned
+--- ring 1 adjusts the ratchet (0 is a rest), and rings 2-4 adjust the
+--- volume, send and pitch, like the norns encoders
+-------------------------------------------------------------------------------
+function a.delta(n, d)
+  if focus_tetra == nil then
+    return
+  end
+
+  local steps = arc_steps(n, d)
+  if steps == 0 then
+    return
+  end
+
+  if n == 1 then
+    focus_tetra.ratchet = util.clamp(focus_tetra.ratchet + steps, 0, max_ratchet)
+    screen_dirty = true
+  elseif n == 2 then
+    enc(3, steps)
+  elseif n == 3 then
+    enc(2, steps)
+  elseif n == 4 then
+    enc(1, steps)
+  end
+end
+
+-------------------------------------------------------------------------------
+--- a.key() is automatically called by norns when the arc key is pressed
+--- pressing it increases the interval of the focused tetra, and loops
+--- back to 1 after the max interval, like k3
+-------------------------------------------------------------------------------
+function a.key(n, z)
+  if z == 1 and focus_tetra ~= nil then
+    focus_tetra.interval = focus_tetra.interval + 1
+    if focus_tetra.interval > max_interval then
+      focus_tetra.interval = 1
+    end
+    screen_dirty = true
+  end
+end
+
+
+-------------------------------------------------------------------------------
+--- arc display functions
+-------------------------------------------------------------------------------
+--- arc_dial_led() returns the led of a ring that shows a value from 0 to 1
+--- on a dial that goes clockwise, like the dials on the norns screen,
+--- leaving a small notch at the top of the ring between the start (0)
+--- and the end (1)
+-------------------------------------------------------------------------------
+function arc_dial_led(value)
+  value = util.clamp(value, 0, 1)
+  local start = (64 - arc_dial_size) // 2
+  return (start + math.floor(value * arc_dial_size + 0.5)) % 64 + 1
+end
+
+-------------------------------------------------------------------------------
+--- arc_draw_track() draws a dim track along the dial of a ring
+-------------------------------------------------------------------------------
+function arc_draw_track(ring)
+  for i = 0, arc_dial_size do
+    a:led(ring, arc_dial_led(i / arc_dial_size), 1)
+  end
+end
+
+-------------------------------------------------------------------------------
+--- arc_draw_note() shows the pitch of the tetra within the scale,
+--- with a mark on the root note of each octave
+-------------------------------------------------------------------------------
+function arc_draw_note(ring, tetra)
+  local low, high = scale_notes[1], scale_notes[#scale_notes]
+
+  arc_draw_track(ring)
+  for i, note in ipairs(scale_notes) do
+    if (note - low) % 12 == 0 then
+      a:led(ring, arc_dial_led((note - low) / (high - low)), 5)
+    end
+  end
+
+  --- the pitch is a bright led, with a soft glow on either side
+  local led = arc_dial_led((tetra.note - low) / (high - low))
+  a:led(ring, (led - 2) % 64 + 1, 6)
+  a:led(ring, led % 64 + 1, 6)
+  a:led(ring, led, 15)
+end
+
+-------------------------------------------------------------------------------
+--- arc_draw_send() shows the fx send amount of the tetra,
+--- as a fill with a bright led at its end
+-------------------------------------------------------------------------------
+function arc_draw_send(ring, tetra)
+  arc_draw_track(ring)
+  for i = 0, math.floor(tetra.send * arc_dial_size) do
+    a:led(ring, arc_dial_led(i / arc_dial_size), 6)
+  end
+  a:led(ring, arc_dial_led(tetra.send), 15)
+end
+
+-------------------------------------------------------------------------------
+--- arc_draw_volume() shows the volume of the tetra, 
+--- getting brighter as it gets louder
+-------------------------------------------------------------------------------
+function arc_draw_volume(ring, tetra)
+  local value = tetra.volume / max_volume
+
+  arc_draw_track(ring)
+  for i = 0, math.floor(value * arc_dial_size) do
+    a:led(ring, arc_dial_led(i / arc_dial_size), 2 + math.floor(i / arc_dial_size * 13))
+  end
+end
+
+-------------------------------------------------------------------------------
+--- arc_draw_iteration() shows the ratchet and interval of the tetra
+--- the ring is divided into a section for each loop of the interval,
+--- going clockwise from the top of the ring
+--- the last section, the loop in which the tetra plays, has a mark 
+--- for each of the times it plays, out of the max ratchet
+--- while the sequence is playing, the current loop is lit up,
+--- and the marks light up as the tetra plays
+-------------------------------------------------------------------------------
+function arc_draw_iteration(ring, tetra)
+  local group = get_group(tetra)
+  local section = 64 / tetra.interval
+
+  --- the ratchet and interval only take effect when the tetra is in a group,
+  --- so the marks are dimmer if it is not
+  local mark_level = 4
+  if group ~= nil then
+    mark_level = 8
+  end
+
+  --- find the current loop, and how many times the tetra has played in it
+  local current_loop = nil
+  local played = 0
+  if group ~= nil and sequencer_playing and group.tetra_sequence_index ~= nil then
+    current_loop = (group.sequence_iteration - 1) % tetra.interval + 1
+    if group.tetras[group.tetra_sequence_index] == tetra and current_loop == tetra.interval then
+      played = (fractional_beat - 2) % max_ratchet + 1
+    end
+  end
+
+  for loop = 1, tetra.interval do
+    --- positions on the ring go from 0 (the top) to 63, clockwise
+    local first = math.floor((loop - 1) * section + 0.5)
+    local last = math.floor(loop * section + 0.5) - 1
+    --- leave a gap of 3 leds centred on the start of each section,
+    --- unless there is only one section
+    if tetra.interval > 1 then
+      first = first + 2
+      last = last - 1
+    end
+
+    local level = 1
+    if loop == current_loop then
+      level = 3
+    end
+    for x = first, last do
+      a:led(ring, x % 64 + 1, level)
+    end
+
+    --- each mark is centred in its share of the section
+    if loop == tetra.interval then
+      for r = 1, tetra.ratchet do
+        local x = first + math.floor((r - 0.5) * (last - first + 1) / max_ratchet)
+        if r <= played then
+          a:led(ring, x % 64 + 1, 15)
+        else
+          a:led(ring, x % 64 + 1, mark_level)
+        end
+      end
+    end
+  end
+end
+
+-------------------------------------------------------------------------------
+--- arc_redraw() shows the focused tetra on the arc rings,
+--- or turns them off if no tetra is focused
+--- ring 1 is next to the arc key, which controls the interval
+-------------------------------------------------------------------------------
+function arc_redraw()
+  a:all(0)
+  if focus_tetra ~= nil then
+    arc_draw_iteration(1, focus_tetra)
+    arc_draw_volume(2, focus_tetra)
+    arc_draw_send(3, focus_tetra)
+    arc_draw_note(4, focus_tetra)
+  end
+  a:refresh()
+end
+
+-------------------------------------------------------------------------------
+--- arc_redraw_clock() redraws the arc while a tetra is focused,
+--- to show the sequence as it plays, and once more when the focus is lost
+-------------------------------------------------------------------------------
+function arc_redraw_clock()
+  local arc_lit = false
+  while true do
+    if focus_tetra ~= nil or arc_lit then
+      arc_redraw()
+      arc_lit = focus_tetra ~= nil
+    end
+    clock.sleep(1/30)
+  end
 end
 
 
@@ -988,8 +1323,7 @@ function grid_redraw()
 end
 -------------------------------------------------------------------------------
 function sequencer_clock()
-  
-  local fractional_beat = 1
+
   while true do
     --- sync to the clock
     clock.sync(1/max_ratchet)    
@@ -1023,7 +1357,8 @@ function sequencer_clock()
         end
 
         --- check whether the tetra should be played in this sequence iteration
-        if group.sequence_iteration % tetra.interval == 0 then          
+        --- (a ratchet of 0 is a rest, which is never played)
+        if group.sequence_iteration % tetra.interval == 0 and tetra.ratchet > 0 then          
           if fractional_beat <= tetra.ratchet then
             note_play(tetra)
           end
@@ -1095,13 +1430,6 @@ function redraw()
     screen.line_width(1)
 
     --- draw the dials
-
-    if focus_tetra.length_beats == 0 then
-      dials[2].title = "rest"
-    else
-      dials[2].title = "length"
-    end
-
     for i = 1,3 do
       dials[i]:redraw()
     end
@@ -1200,8 +1528,36 @@ function load_state(slot)
   scale_notes = state.scale_notes
   sequencer_playing = state.sequencer_playing
 
+  for i, tetra in ipairs(tetras) do
+    update_loaded_tetra(tetra)
+  end
+
   grid_dirty = true
   screen_dirty = true
+end
+-------------------------------------------------------------------------------
+--- update_loaded_tetra() updates a tetra loaded from a save slot,
+--- so that tetras saved by older versions of the script can be played
+-------------------------------------------------------------------------------
+function update_loaded_tetra(tetra)
+  --- tetras used to have a length (and then a modulation) instead of
+  --- a send, and a length of 0 was a rest, which is now a ratchet of 0
+  if tetra.send == nil then
+    tetra.send = 0
+  end
+  tetra.modulation = nil
+  if tetra.length_beats ~= nil then
+    if tetra.length_beats == 0 then
+      tetra.ratchet = 0
+    end
+    tetra.length_beats = nil
+  end
+
+  --- a loaded tetra is not pressed or playing
+  tetra.pressed = false
+  tetra.playing = false
+  tetra.resting = false
+  tetra.sustaining = false
 end
 
 function get_slot_contents(slot)
@@ -1279,10 +1635,13 @@ end
 -------------------------------------------------------------------------------
 --- cleanup() is automatically called by norns on script exit
 -------------------------------------------------------------------------------
-function cleanup() 
+function cleanup()
   reset()
   clock.cancel(screen_redraw_clock_id)
   clock.cancel(grid_redraw_clock_id)
+  clock.cancel(arc_redraw_clock_id)
   clock.cancel(sequencer_clock_id)
+  a:all(0)
+  a:refresh()
 end
 
